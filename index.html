@@ -1,0 +1,874 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dynamic Lab Equipment Manager</title>
+    <!-- Load Tailwind CSS for modern, responsive styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- CSS STYLES IN HEAD -->
+    <style>
+        /* Custom styles */
+        :root {
+            --primary-color: #4f46e5; /* Indigo-600 */
+        }
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f8fafc; /* Slate-50 */
+            min-height: 100vh;
+        }
+        /* Custom scrollbar for chat window */
+        .chat-container::-webkit-scrollbar { width: 6px; }
+        .chat-container::-webkit-scrollbar-thumb { background-color: var(--primary-color); border-radius: 3px; }
+        .chat-container::-webkit-scrollbar-track { background: #e0e7ff; }
+        .user-message { background-color: var(--primary-color); }
+        .bot-message { background-color: #e5e7eb; color: #1f2937; }
+        /* Modal backdrop styles */
+        .modal-backdrop {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background-color: rgba(0, 0, 0, 0.7); z-index: 50; display: flex;
+            align-items: center; justify-content: center;
+        }
+        /* Hide modals by default */
+        #equipment-modal, #crud-modal, #login-modal { display: none; }
+        .user-id-tag { word-break: break-all; font-size: 0.7rem; line-height: 1rem; }
+    </style>
+    
+    <!-- FIREBASE MODULE IMPORTS (MUST REMAIN IN HTML HEAD) -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, query, onSnapshot, doc, addDoc, updateDoc, deleteDoc, serverTimestamp, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // Expose Firebase modules to the global scope
+        window.firebase = {
+            initializeApp, getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged,
+            getFirestore, collection, query, onSnapshot, doc, addDoc, updateDoc, deleteDoc, serverTimestamp, setLogLevel
+        };
+    </script>
+</head>
+<body class="p-4 md:p-8 flex items-start justify-center">
+
+    <div id="app-container" class="max-w-7xl mx-auto w-full">
+        <header class="text-center mb-6">
+            <h1 class="text-4xl font-extrabold text-gray-900 mb-2">Dynamic Lab Inventory</h1>
+            <p class="text-xl text-gray-500">Live Inventory and AI Assistant (Powered by Firestore & Gemini)</p>
+            <div class="mt-2 text-gray-400 user-id-tag" id="user-id-display">Initializing...</div>
+            <div class="mt-2 text-sm font-semibold text-indigo-600" id="user-role-display">Role: Anonymous (Read-Only)</div>
+            <button id="logout-btn" onclick="showLoginScreen()" class="text-xs text-gray-500 hover:text-indigo-700 underline mt-1">Change Role</button>
+        </header>
+
+        <!-- Main Content Grid -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+
+            <!-- 1. Equipment Finder Panel -->
+            <div class="lg:col-span-2 bg-white p-6 rounded-xl shadow-2xl border border-indigo-100">
+                <div class="flex justify-between items-center mb-4">
+                    <h2 class="text-2xl font-bold text-gray-800 flex items-center">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search text-indigo-500 mr-2"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+                        Live Equipment Inventory
+                    </h2>
+                    <button id="add-new-btn" onclick="openCreateModal()" class="bg-green-500 text-white px-4 py-2 rounded-lg font-semibold shadow-md hover:bg-green-600 transition duration-150 flex items-center text-sm hidden">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plus-circle mr-1"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v8"></path><path d="M8 12h8"></path></svg>
+                        Add New
+                    </button>
+                </div>
+
+                <!-- Search and Filter -->
+                <div class="mb-6 flex flex-col sm:flex-row gap-4">
+                    <input type="text" id="search-input" oninput="filterEquipment()" placeholder="Search by name or model..." class="flex-grow p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 transition duration-150 shadow-sm">
+                    <select id="location-filter" onchange="filterEquipment()" class="p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 shadow-sm sm:w-48">
+                        <option value="">All Labs</option>
+                        <option value="Lab 601">Lab 601 (Basic)</option>
+                        <option value="Lab 602">Lab 602 (Comm)</option>
+                        <option value="Lab 604">Lab 604 (Digital)</option>
+                    </select>
+                </div>
+
+                <!-- Equipment List -->
+                <div id="list-loader" class="text-center p-8 text-indigo-500 hidden">Loading inventory from database...</div>
+                <div id="equipment-list" class="space-y-4">
+                    <!-- Dynamic equipment cards will be inserted here -->
+                </div>
+
+                <div id="no-results" class="hidden text-center p-8 bg-gray-50 rounded-lg mt-4 text-gray-500">
+                    <p class="font-semibold text-lg">No equipment found matching your criteria.</p>
+                </div>
+                <div id="error-box-list" class="text-sm text-red-600 bg-red-100 p-2 rounded-lg mt-2 hidden"></div>
+            </div>
+
+            <!-- 2. Chatbot Panel -->
+            <div class="lg:col-span-1 bg-white p-6 rounded-xl shadow-2xl border border-indigo-100">
+                <h2 class="text-2xl font-bold text-gray-800 mb-4 flex items-center">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bot text-green-500 mr-2"><path d="M12 8V12V16"></path><rect width="20" height="12" x="2" y="8" rx="2"></rect><path d="M10 22h4"></path><path d="M12 2v2"></path></svg>
+                    Lab Assistant Bot (AI)
+                </h2>
+
+                <!-- Chat Messages Container -->
+                <div id="chat-messages" class="chat-container h-[400px] overflow-y-auto p-4 border border-gray-200 rounded-lg mb-4 space-y-4">
+                    <!-- Initial Bot Message -->
+                    <div class="flex justify-start">
+                        <div class="bot-message max-w-xs p-3 rounded-xl rounded-tl-none shadow-md">
+                            Hello! I'm the Lab Assistant Bot. I'm connected to the live inventory. Ask me things like "Where is the Multimeter?" or "How many items are Low Stock?".
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Chat Input -->
+                <div class="flex gap-2">
+                    <input type="text" id="chat-input" placeholder="Ask the bot..." onkeydown="if(event.key === 'Enter') sendMessage()" class="flex-grow p-3 border border-gray-300 rounded-lg focus:ring-green-500 focus:border-green-500 transition duration-150 shadow-sm">
+                    <button id="send-btn" onclick="sendMessage()" class="bg-green-600 text-white p-3 rounded-lg hover:bg-green-700 transition duration-150 font-semibold shadow-md flex items-center justify-center">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-send"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg>
+                    </button>
+                </div>
+                <p id="loading-indicator" class="text-sm text-green-600 mt-2 hidden">Bot is typing...</p>
+                <div id="error-box-chat" class="text-sm text-red-600 bg-red-100 p-2 rounded-lg mt-2 hidden"></div>
+            </div>
+        </div>
+        
+        <!-- R (READ) - Equipment Detail Modal (Hidden by Default) -->
+        <div id="equipment-modal" class="modal-backdrop">
+            <div class="bg-white rounded-xl p-8 max-w-xl w-full shadow-2xl transform transition-all duration-300">
+                <div class="flex justify-between items-start mb-4">
+                    <h3 id="modal-title" class="text-2xl font-bold text-gray-900"></h3>
+                    <button onclick="closeModal()" class="text-gray-400 hover:text-gray-600">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+                    </button>
+                </div>
+                
+                <div class="space-y-4">
+                    <p id="modal-model" class="text-md text-gray-600 font-medium"></p>
+                    <div class="flex flex-wrap gap-4 text-sm">
+                        <span id="modal-location" class="px-3 py-1 bg-indigo-100 text-indigo-700 font-semibold rounded-full"></span>
+                        <span id="modal-status" class="px-3 py-1 bg-green-100 text-green-700 font-semibold rounded-full"></span>
+                        <span id="modal-quantity" class="px-3 py-1 bg-gray-100 text-gray-700 font-semibold rounded-full"></span>
+                    </div>
+                    
+                    <hr class="border-gray-200">
+
+                    <p class="font-semibold text-gray-800">Description:</p>
+                    <p id="modal-description" class="text-gray-700 text-sm leading-relaxed"></p>
+
+                    <button id="edit-inventory-btn" onclick="openEditModal(document.getElementById('modal-id').value); closeModal();" class="mt-4 w-full bg-indigo-600 text-white py-2 rounded-lg hover:bg-indigo-700 transition duration-150 font-semibold shadow-md hidden">
+                        Edit Inventory
+                    </button>
+                    <input type="hidden" id="modal-id">
+                    <input type="hidden" id="modal-item-location">
+                </div>
+            </div>
+        </div>
+
+        <!-- C (CREATE) / U (UPDATE) - CRUD Modal (Hidden by Default) -->
+        <div id="crud-modal" class="modal-backdrop">
+            <div class="bg-white rounded-xl p-8 max-w-lg w-full shadow-2xl transform transition-all duration-300">
+                <h3 id="crud-title" class="text-2xl font-bold text-gray-900 mb-4">Add New Equipment</h3>
+
+                <div id="crud-error" class="text-sm text-red-600 bg-red-100 p-2 rounded-lg mb-4 hidden"></div>
+
+                <form id="crud-form" onsubmit="event.preventDefault(); saveEquipment();">
+                    <input type="hidden" id="crud-id">
+
+                    <div class="mb-4">
+                        <label for="crud-name" class="block text-sm font-medium text-gray-700">Equipment Name</label>
+                        <input type="text" id="crud-name" required class="mt-1 block w-full p-2 border border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500">
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div class="mb-4">
+                            <label for="crud-model" class="block text-sm font-medium text-gray-700">Model/ID</label>
+                            <input type="text" id="crud-model" required class="mt-1 block w-full p-2 border border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500">
+                        </div>
+
+                        <div class="mb-4">
+                            <label for="crud-quantity" class="block text-sm font-medium text-gray-700">Quantity</label>
+                            <input type="number" id="crud-quantity" required min="0" class="mt-1 block w-full p-2 border border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500">
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div class="mb-4">
+                            <label for="crud-location" class="block text-sm font-medium text-gray-700">Location (Lab)</label>
+                            <select id="crud-location" required class="mt-1 block w-full p-2 border border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500">
+                                <option value="Lab 601">Lab 601 (Basic)</option>
+                                <option value="Lab 602">Lab 602 (Comm)</option>
+                                <option value="Lab 604">Lab 604 (Digital)</option>
+                            </select>
+                        </div>
+
+                        <div class="mb-4">
+                            <label for="crud-status" class="block text-sm font-medium text-gray-700">Status</label>
+                            <select id="crud-status" required class="mt-1 block w-full p-2 border border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500">
+                                <option value="Available">Available</option>
+                                <option value="Low Stock">Low Stock</option>
+                                <option value="Out of Stock">Out of Stock</option>
+                            </select>
+                        </div>
+                    </div>
+                    
+                    <div class="mb-6">
+                        <label for="crud-description" class="block text-sm font-medium text-gray-700">Description</label>
+                        <textarea id="crud-description" rows="3" class="mt-1 block w-full p-2 border border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500"></textarea>
+                    </div>
+
+                    <div class="flex justify-between gap-4">
+                        <button type="button" onclick="closeCrudModal()" class="flex-grow bg-gray-200 text-gray-700 py-2 rounded-lg hover:bg-gray-300 transition duration-150 font-semibold">
+                            Cancel
+                        </button>
+                        <button type="button" id="crud-delete-btn" onclick="" class="hidden bg-red-600 text-white py-2 rounded-lg hover:bg-red-700 transition duration-150 font-semibold w-1/4">
+                            Delete
+                        </button>
+                        <button type="submit" id="crud-save-btn" class="flex-grow bg-indigo-600 text-white py-2 rounded-lg hover:bg-indigo-700 transition duration-150 font-semibold">
+                            Add Equipment
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- Login/Role Selector Modal -->
+        <div id="login-modal" class="modal-backdrop">
+            <div class="bg-white rounded-xl p-8 max-w-sm w-full shadow-2xl transform transition-all duration-300">
+                <h3 class="text-2xl font-bold text-gray-900 mb-4">Select Your Role</h3>
+                <p class="text-gray-600 mb-6">Choose your access level to manage the inventory.</p>
+                
+                <div class="space-y-3">
+                    <button onclick="selectRole('admin')" class="w-full bg-indigo-600 text-white py-3 rounded-lg font-semibold hover:bg-indigo-700 shadow-md">
+                        Super Admin (All Access)
+                    </button>
+                    <button onclick="selectRole('lab601')" class="w-full bg-sky-600 text-white py-3 rounded-lg font-semibold hover:bg-sky-700 shadow-md">
+                        Lab 601 Assistant
+                    </button>
+                    <button onclick="selectRole('lab602')" class="w-full bg-sky-600 text-white py-3 rounded-lg font-semibold hover:bg-sky-700 shadow-md">
+                        Lab 602 Assistant
+                    </button>
+                    <button onclick="selectRole('lab604')" class="w-full bg-sky-600 text-white py-3 rounded-lg font-semibold hover:bg-sky-700 shadow-md">
+                        Lab 604 Assistant
+                    </button>
+                    <button onclick="selectRole('anonymous')" class="w-full bg-gray-200 text-gray-700 py-3 rounded-lg font-semibold hover:bg-gray-300 shadow-md">
+                        Anonymous (View Only)
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- APPLICATION LOGIC: Merged app.js content and initialization into one script block -->
+    <script>
+        // --- 0. GLOBAL APPLICATION STATE & CONFIG ---
+        
+        // Firebase Global variables (Mandatory to use)
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        // Application State Variables
+        let app;
+        let db;
+        let auth;
+        let currentUserId = null;
+        let currentUserRole = 'anonymous'; // New role state variable
+        let equipmentData = []; // Live dynamic data from Firestore
+        let chatHistory = [];
+        
+        // API Configuration
+        const CHAT_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent";
+        const apiKey = ""; // Canvas will provide this automatically if empty
+
+        // Icon Map (SVG content)
+        const iconMap = {
+            'wave': `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-square-wave text-indigo-500 mr-3"><path d="M20 18H4"></path><path d="M6 18V6"></path><path d="M10 18V6"></path><path d="M14 18V6"></path><path d="M18 18V6"></path></svg>`,
+            'meter': `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-gauge text-indigo-500 mr-3"><path d="m12 14 4-4"></path><path d="M3.34 19A10 10 0 1 1 20.7 19"></path></svg>`,
+            'power': `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-plug text-indigo-500 mr-3"><path d="M12 22v-5"></path><path d="M17 17a5 5 0 0 0-10 0v5h10v-5z"></path><path d="M8 17h8"></path></svg>`,
+            'signal': `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-signal-medium text-indigo-500 mr-3"><path d="M2 20h.01"></path><path d="M7 20v-4"></path><path d="M12 20v-8"></path></svg>`,
+            'solder': `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-flame text-indigo-500 mr-3"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-.5-.3-1-.8-1.4l-5.3-5.3A2.5 2.5 0 0 0 3 4c0 1.4.6 2.5 1.7 3.6l5.3 5.3a2.5 2.5 0 0 0 1.4.7Z"></path><path d="M15 11l-3 3"></path></svg>`,
+            'capacitor': `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-bolt text-indigo-500 mr-3"><path d="M18 10V6"></path><path d="M12 2V22"></path><path d="M4 10V6"></path><path d="M12 6H4"></path><path d="M18 10V6"></path><path d="M4 18H20"></path><path d="M20 18V6"></path></svg>`,
+            'logic': `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-microchip text-indigo-500 mr-3"><rect width="20" height="16" x="2" y="4" rx="2"></rect><path d="M7 10h.01"></path><path d="M10 10h.01"></path><path d="M13 10h.01"></path><path d="M7 14h.01"></path><path d="M10 14h.01"></path><path d="M13 14h.01"></path></svg>`,
+            'kit': `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-box-select text-indigo-500 mr-3"><path d="M10 5a5 5 0 1 0 0 10 5 5 0 0 0 0-10z"></path><path d="M17 19h3v-3"></path><path d="M4 16v3h3"></path><path d="M20 4v3h-3"></path><path d="M4 7V4h3"></path></svg>`,
+            'spectrum': `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-activity text-indigo-500 mr-3"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg>`,
+            'tool': `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-wrench text-indigo-500 mr-3"><path d="M14.7 15.3l-1.4 1.4a1 1 0 0 1-1.4 0l-7.2-7.2a1 1 0 0 1 0-1.4l1.4-1.4a1 1 0 0 1 1.4 0l7.2 7.2a1 1 0 0 1 0 1.4z"></path><path d="M17.6 5.4a2 2 0 1 0-2.8 2.8l-7.2 7.2a2 2 0 1 0 2.8 2.8l7.2-7.2a2 2 0 0 0 0-2.8z"></path></svg>`
+        };
+
+        // Utility to assign an icon based on name (simple heuristic)
+        function getIconForName(name) {
+            const lowerName = name.toLowerCase();
+            if (lowerName.includes('scope') || lowerName.includes('wave')) return 'wave';
+            if (lowerName.includes('meter') || lowerName.includes('multimeter') || lowerName.includes('lcr')) return 'meter';
+            if (lowerName.includes('power') || lowerName.includes('supply') || lowerName.includes('dc')) return 'power';
+            if (lowerName.includes('function') || lowerName.includes('generator') || lowerName.includes('signal')) return 'signal';
+            if (lowerName.includes('solder')) return 'solder';
+            if (lowerName.includes('logic') || lowerName.includes('digital')) return 'logic';
+            if (lowerName.includes('kit') || lowerName.includes('trainer')) return 'kit';
+            return 'tool'; // Default icon
+        }
+
+        // --- 1. FIREBASE SETUP & AUTHENTICATION ---
+        async function initializeFirebase() {
+            // Check for the global firebase object before proceeding
+            if (!window.firebase) {
+                console.error("Firebase modules not ready. Retrying initialization.");
+                // Use a short delay before returning, though window.onload should mostly fix this.
+                setTimeout(initializeFirebase, 100); 
+                return;
+            }
+
+            // CRITICAL FIX: Check if firebaseConfig is null or empty before calling initializeApp
+            if (!firebaseConfig) {
+                 document.getElementById('app-container').innerHTML = `
+                    <div class="p-8 text-center text-red-700 bg-red-100 rounded-xl shadow-lg mt-20 max-w-lg mx-auto">
+                        <h1 class="text-3xl font-bold mb-4">FATAL ERROR: Configuration Missing</h1>
+                        <p class="text-xl">Could not initialize Firebase. The required database configuration variables are not available.</p>
+                        <p class="text-sm mt-2">Please ensure the canvas environment provides <code>__firebase_config</code>.</p>
+                    </div>
+                `;
+                console.error("FATAL ERROR: Firebase configuration options (firebaseConfig) are missing.");
+                return; // Stop execution
+            }
+
+            try {
+                const { initializeApp, getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, getFirestore, setLogLevel } = window.firebase;
+
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                
+                setLogLevel('Debug'); 
+
+                await new Promise(resolve => {
+                    onAuthStateChanged(auth, async (user) => {
+                        if (user) {
+                            currentUserId = user.uid;
+                        } else if (initialAuthToken) {
+                            try {
+                                await signInWithCustomToken(auth, initialAuthToken);
+                                currentUserId = auth.currentUser.uid;
+                            } catch (error) {
+                                await signInAnonymously(auth);
+                                currentUserId = auth.currentUser.uid;
+                            }
+                        } else {
+                            await signInAnonymously(auth);
+                            currentUserId = auth.currentUser.uid;
+                        }
+                        
+                        // Display user ID
+                        const userIdEl = document.getElementById('user-id-display');
+                        if (userIdEl) userIdEl.textContent = `User ID: ${currentUserId}`;
+                        
+                        setupRealtimeListener();
+                        resolve();
+                    });
+                });
+                
+                // Show role selection screen immediately after Firebase init
+                showLoginScreen();
+
+            } catch (e) {
+                console.error("Failed to initialize Firebase:", e);
+                document.getElementById('app-container').innerHTML = `<p class="text-red-600 text-center text-xl p-8">FATAL ERROR: Database initialization failed. ${e.message}</p>`;
+            }
+        }
+
+        // EXPOSE FUNCTION GLOBALLY
+        window.showLoginScreen = function() {
+            document.getElementById('login-modal').style.display = 'flex';
+        }
+
+        // EXPOSE FUNCTION GLOBALLY
+        window.selectRole = function(role) {
+            currentUserRole = role;
+            document.getElementById('login-modal').style.display = 'none';
+            updateRoleDisplay();
+            // Re-render the list to apply new permissions
+            window.filterEquipment(); 
+        }
+
+        function updateRoleDisplay() {
+            let roleText = 'Anonymous (Read-Only)';
+            let roleColor = 'text-gray-500';
+
+            if (currentUserRole === 'admin') {
+                roleText = 'Super Admin (FULL R/W)';
+                roleColor = 'text-indigo-600';
+            } else if (currentUserRole.startsWith('lab')) {
+                const lab = currentUserRole.substring(3);
+                roleText = `Lab ${lab} Assistant (R/W for Lab ${lab} only)`;
+                roleColor = 'text-sky-600';
+            }
+            
+            const roleEl = document.getElementById('user-role-display');
+            if (roleEl) {
+                roleEl.textContent = `Role: ${roleText}`;
+                roleEl.className = `mt-2 text-sm font-semibold ${roleColor}`;
+            }
+
+            // Show/hide 'Add New' button based on R/W access
+            const addBtn = document.getElementById('add-new-btn');
+            if (addBtn) {
+                if (currentUserRole !== 'anonymous') {
+                    addBtn.classList.remove('hidden');
+                } else {
+                    addBtn.classList.add('hidden');
+                }
+            }
+        }
+
+        // --- 2. PERMISSION CHECK UTILITY ---
+
+        /**
+         * Checks if the current user has permission to modify an item at a given location.
+         * @param {string} itemLocation - The location of the equipment (e.g., 'Lab 601').
+         * @returns {boolean} True if the user can modify, false otherwise.
+         */
+        function canModify(itemLocation) {
+            if (currentUserRole === 'admin') {
+                return true;
+            }
+            if (currentUserRole.startsWith('lab')) {
+                // Extracts '601', '602', or '604'
+                const userLabNum = currentUserRole.substring(3); 
+                const itemLabNum = itemLocation.substring(4); // Extracts '601', '602', or '604' from 'Lab 601'
+                return userLabNum === itemLabNum;
+            }
+            return false; // Anonymous users cannot modify
+        }
+
+
+        // --- 3. R (READ): REALTIME LISTENER & DATA PATH ---
+        function getEquipmentCollectionRef() {
+            const { collection } = window.firebase;
+            return collection(db, `artifacts/${appId}/users/${currentUserId}/equipment_inventory`);
+        }
+
+        function setupRealtimeListener() {
+            if (!db || !currentUserId) return;
+
+            const { query, onSnapshot } = window.firebase;
+            const q = query(getEquipmentCollectionRef());
+            const listLoader = document.getElementById('list-loader');
+            if (listLoader) listLoader.classList.remove('hidden');
+
+            onSnapshot(q, (querySnapshot) => {
+                const fetchedData = [];
+                querySnapshot.forEach((doc) => {
+                    fetchedData.push({ id: doc.id, ...doc.data() });
+                });
+                
+                equipmentData = fetchedData;
+                
+                if (equipmentData.length === 0) {
+                    seedInitialData();
+                }
+
+                window.filterEquipment();
+                if (listLoader) listLoader.classList.add('hidden');
+            }, (error) => {
+                console.error("Error setting up Firestore listener:", error);
+                const errorBox = document.getElementById('error-box-list');
+                if (errorBox) {
+                    errorBox.textContent = `Error fetching data. Try refreshing.`;
+                    errorBox.classList.remove('hidden');
+                }
+            });
+        }
+
+        // Populate initial data if the collection is empty
+        async function seedInitialData() {
+            const { addDoc } = window.firebase;
+            const initialData = [
+                { name: "Digital Storage Oscilloscope", model: "DSO-X 200", location: "Lab 601", status: "Available", quantity: 15, icon: 'wave', description: "Used to visualize and analyze the waveform of electronic signals over time." },
+                { name: "Digital Multimeter", model: "Fluke 17B+", location: "Lab 601", status: "Available", quantity: 30, icon: 'meter', description: "Measures electrical properties like voltage, current, and resistance." },
+                { name: "Arbitrary Function Generator", model: "AFG-100MHz", location: "Lab 602", status: "Available", quantity: 12, icon: 'signal', description: "Generates various electrical waveforms for testing circuits." },
+                { name: "Spectrum Analyzer", model: "SA-1GHz", location: "Lab 602", status: "Low Stock", quantity: 5, icon: 'spectrum', description: "Measures the magnitude of an input signal versus frequency. Key for RF." },
+                { name: "Logic Analyzer (16 Channel)", model: "LA-16", location: "Lab 604", status: "Available", quantity: 8, icon: 'logic', description: "Used for analyzing and debugging digital circuits." },
+            ];
+
+            try {
+                for (const item of initialData) {
+                    await addDoc(getEquipmentCollectionRef(), item);
+                }
+            } catch (e) {
+                console.error("Error seeding data:", e);
+            }
+        }
+
+
+        // --- 4. CRUD LOGIC (WITH ROLE CHECK) ---
+
+        // EXPOSE FUNCTION GLOBALLY
+        window.openCreateModal = function() {
+            if (currentUserRole === 'anonymous') return; // Should be hidden, but check again
+
+            document.getElementById('crud-id').value = '';
+            document.getElementById('crud-name').value = '';
+            document.getElementById('crud-model').value = '';
+            // If Lab Assistant, pre-select their lab and disable change
+            const crudLocation = document.getElementById('crud-location');
+            if (currentUserRole.startsWith('lab')) {
+                const lab = currentUserRole.substring(3);
+                crudLocation.value = `Lab ${lab}`;
+                crudLocation.disabled = true;
+            } else {
+                crudLocation.value = 'Lab 601';
+                crudLocation.disabled = false;
+            }
+
+            document.getElementById('crud-status').value = 'Available';
+            document.getElementById('crud-quantity').value = 1;
+            document.getElementById('crud-description').value = '';
+            document.getElementById('crud-title').textContent = 'Add New Equipment';
+            document.getElementById('crud-save-btn').textContent = 'Add Equipment';
+            document.getElementById('crud-delete-btn').classList.add('hidden');
+            document.getElementById('crud-error').classList.add('hidden');
+            document.getElementById('crud-modal').style.display = 'flex';
+        }
+
+        // EXPOSE FUNCTION GLOBALLY
+        window.openEditModal = function(id) {
+            const item = equipmentData.find(e => e.id === id);
+            if (!item || !canModify(item.location)) return; // Access denied check
+
+            document.getElementById('crud-id').value = item.id;
+            document.getElementById('crud-name').value = item.name;
+            document.getElementById('crud-model').value = item.model;
+            document.getElementById('crud-location').value = item.location;
+            document.getElementById('crud-status').value = item.status;
+            document.getElementById('crud-quantity').value = item.quantity;
+            document.getElementById('crud-description').value = item.description;
+            document.getElementById('crud-title').textContent = `Edit: ${item.name}`;
+            document.getElementById('crud-save-btn').textContent = 'Save Changes';
+            
+            // Set location dropdown based on role
+            const crudLocation = document.getElementById('crud-location');
+            crudLocation.value = item.location;
+            crudLocation.disabled = (currentUserRole !== 'admin'); // Only admin can change lab location
+
+            // D (DELETE) operation setup
+            const deleteBtn = document.getElementById('crud-delete-btn');
+            // Reset delete confirmation state
+            deleteBtn.textContent = 'Delete';
+            deleteBtn.onclick = () => { 
+                if (deleteBtn.textContent === 'Confirm Delete?') {
+                    deleteEquipment(item.id);
+                } else {
+                    deleteBtn.textContent = 'Confirm Delete?';
+                    // Delay reset of button text if user doesn't click again
+                    setTimeout(() => { if(deleteBtn.textContent === 'Confirm Delete?') deleteBtn.textContent = 'Delete'; }, 3000);
+                }
+            };
+            deleteBtn.classList.remove('hidden');
+            
+            document.getElementById('crud-error').classList.add('hidden');
+            document.getElementById('crud-modal').style.display = 'flex';
+        }
+
+        // EXPOSE FUNCTION GLOBALLY
+        window.closeModal = function() {
+            document.getElementById('equipment-modal').style.display = 'none';
+        }
+
+        // EXPOSE FUNCTION GLOBALLY
+        window.closeCrudModal = function() {
+            document.getElementById('crud-modal').style.display = 'none';
+        }
+
+        // C (CREATE) / U (UPDATE)
+        // EXPOSE FUNCTION GLOBALLY
+        window.saveEquipment = async function() {
+            const { doc, addDoc, updateDoc, serverTimestamp } = window.firebase;
+            const id = document.getElementById('crud-id').value;
+            const name = document.getElementById('crud-name').value.trim();
+            const model = document.getElementById('crud-model').value.trim();
+            const location = document.getElementById('crud-location').value;
+            const status = document.getElementById('crud-status').value;
+            const quantity = parseInt(document.getElementById('crud-quantity').value, 10);
+            const description = document.getElementById('crud-description').value.trim();
+
+            const crudError = document.getElementById('crud-error');
+
+            // Permission Check: If editing, must have permission for the item's location
+            if (id && !canModify(location)) {
+                crudError.textContent = "Permission denied: You can only edit equipment in your assigned lab.";
+                crudError.classList.remove('hidden');
+                return;
+            }
+            // Permission Check: If creating, must have permission for the selected location (or be admin)
+            if (!id && currentUserRole.startsWith('lab') && `Lab ${currentUserRole.substring(3)}` !== location) {
+                 crudError.textContent = "Permission denied: Lab assistants can only add equipment to their assigned lab.";
+                crudError.classList.remove('hidden');
+                return;
+            }
+
+            if (!name || !model || isNaN(quantity) || quantity < 0) {
+                crudError.textContent = "Name, Model, and Quantity (must be non-negative) are required.";
+                crudError.classList.remove('hidden');
+                return;
+            }
+            crudError.classList.add('hidden');
+
+            const equipmentIcon = getIconForName(name);
+
+            const data = {
+                name, model, location, status, quantity, description,
+                icon: equipmentIcon, 
+                updatedAt: serverTimestamp() 
+            };
+            
+            const saveBtn = document.getElementById('crud-save-btn');
+            saveBtn.disabled = true;
+            saveBtn.textContent = 'Saving...';
+
+            try {
+                if (id) {
+                    await updateDoc(doc(getEquipmentCollectionRef(), id), data);
+                } else {
+                    await addDoc(getEquipmentCollectionRef(), data);
+                }
+                window.closeCrudModal();
+            } catch (e) {
+                console.error("Error saving document:", e);
+                crudError.textContent = `Database error: ${e.message}`;
+                crudError.classList.remove('hidden');
+            } finally {
+                saveBtn.disabled = false;
+                saveBtn.textContent = id ? 'Save Changes' : 'Add Equipment';
+            }
+        }
+
+        // D (DELETE)
+        // EXPOSE FUNCTION GLOBALLY
+        window.deleteEquipment = async function(id) {
+            const item = equipmentData.find(e => e.id === id);
+            if (!item || !canModify(item.location)) {
+                document.getElementById('crud-error').textContent = "Permission denied: You can only delete equipment in your assigned lab.";
+                document.getElementById('crud-error').classList.remove('hidden');
+                return;
+            }
+
+            const { doc, deleteDoc } = window.firebase;
+            const crudError = document.getElementById('crud-error');
+
+            try {
+                await deleteDoc(doc(getEquipmentCollectionRef(), id));
+                window.closeCrudModal();
+            } catch (e) {
+                console.error("Error deleting document:", e);
+                crudError.textContent = `Database error: ${e.message}`;
+                crudError.classList.remove('hidden');
+            }
+        }
+
+        // --- 5. RENDER FUNCTIONS (WITH ROLE CHECK) ---
+
+        // EXPOSE FUNCTION GLOBALLY
+        window.filterEquipment = function() {
+            const listContainer = document.getElementById('equipment-list');
+            const noResults = document.getElementById('no-results');
+            if (!listContainer) return; 
+
+            const searchText = document.getElementById('search-input').value.toLowerCase();
+            const locationFilter = document.getElementById('location-filter').value;
+            listContainer.innerHTML = '';
+
+            const filtered = equipmentData.filter(item => {
+                const nameMatch = (item.name || '').toLowerCase().includes(searchText);
+                const modelMatch = (item.model || '').toLowerCase().includes(searchText);
+                const locationMatch = !locationFilter || item.location === locationFilter;
+                return (nameMatch || modelMatch) && locationMatch;
+            }).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+            if (filtered.length === 0) {
+                noResults.classList.remove('hidden');
+            } else {
+                noResults.classList.add('hidden');
+            }
+
+            filtered.forEach(item => {
+                let statusClass = 'bg-green-100 text-green-800';
+                if (item.status === 'Low Stock') {
+                    statusClass = 'bg-yellow-100 text-yellow-800';
+                } else if (item.status === 'Out of Stock') {
+                    statusClass = 'bg-red-100 text-red-800';
+                }
+
+                const card = `
+                    <div role="button" onclick="showEquipmentDetails('${item.id}')" class="bg-gray-50 p-4 rounded-xl shadow-md flex items-center justify-between cursor-pointer transition duration-300 hover:bg-indigo-50 hover:shadow-lg hover:ring-2 hover:ring-indigo-500">
+                        <div class="flex items-center">
+                            ${iconMap[item.icon] || iconMap['tool']}
+                            <div>
+                                <h3 class="font-semibold text-lg text-gray-900">${item.name} <span class="text-sm font-normal text-gray-500">(${item.model})</span></h3>
+                                <p class="text-sm text-gray-600">Location: <span class="font-medium text-indigo-600">${item.location}</span></p>
+                            </div>
+                        </div>
+                        <div class="flex flex-col items-end sm:items-center">
+                            <span class="px-3 py-1 text-xs font-semibold rounded-full ${statusClass}">
+                                ${item.status}
+                            </span>
+                            <p class="text-sm text-gray-700 mt-1 hidden sm:block">Qty: <span class="font-bold">${item.quantity}</span></p>
+                        </div>
+                    </div>
+                `;
+                listContainer.insertAdjacentHTML('beforeend', card);
+            });
+        };
+
+        // EXPOSE FUNCTION GLOBALLY
+        window.showEquipmentDetails = function(id) {
+            const item = equipmentData.find(e => e.id === id);
+            if (!item) return;
+
+            document.getElementById('modal-id').value = id; // Store ID for editing
+            document.getElementById('modal-title').textContent = item.name;
+            document.getElementById('modal-model').textContent = item.model;
+            document.getElementById('modal-item-location').value = item.location; // Store location for permission check
+
+            document.getElementById('modal-location').textContent = `Location: ${item.location}`;
+            document.getElementById('modal-quantity').textContent = `Qty: ${item.quantity}`;
+            document.getElementById('modal-description').textContent = item.description;
+            
+            const statusElement = document.getElementById('modal-status');
+            statusElement.textContent = item.status;
+            
+            let statusClass = 'bg-green-100 text-green-700';
+            if (item.status === 'Low Stock') {
+                statusClass = 'bg-yellow-100 text-yellow-700';
+            } else if (item.status === 'Out of Stock') {
+                statusClass = 'bg-red-100 text-red-700';
+            }
+            statusElement.className = `px-3 py-1 ${statusClass} font-semibold rounded-full`;
+            
+            // RBAC for Edit Button
+            const editBtn = document.getElementById('edit-inventory-btn');
+            if (canModify(item.location)) {
+                editBtn.classList.remove('hidden');
+            } else {
+                editBtn.classList.add('hidden');
+            }
+
+            document.getElementById('equipment-modal').style.display = 'flex';
+        }
+
+        // --- 6. GEMINI CHATBOT LOGIC (No changes needed, as it relies on live data) ---
+
+        const systemInstructionTemplate = (data) => {
+            const summary = data.map(item => 
+                `{name: "${item.name}", model: "${item.model}", location: "${item.location}", status: "${item.status}", quantity: ${item.quantity}}`
+            ).join('; ');
+
+            return `You are the friendly 'Lab Assistant Bot' for the college's Electronics Department. Your primary job is to help students find equipment locations and check stock based on the live inventory.
+The available labs are: Lab 601 (Basic Electronics), Lab 602 (Communication & RF), and Lab 604 (Advanced Digital & Microprocessors).
+The **current LIVE inventory** is: [${summary}]
+When answering, reference the specific lab numbers and quantities. Do not show the raw summary array. Use the information to answer queries like "Where is the Function Generator?" or "How many Multimeters are in Lab 601?". If the user asks for equipment not in the list, state it is not listed in the current inventory system. Keep responses concise and helpful.`;
+        };
+
+        // EXPOSE FUNCTION GLOBALLY
+        window.sendMessage = async function() {
+            const chatInput = document.getElementById('chat-input');
+            const sendBtn = document.getElementById('send-btn');
+            const loadingIndicator = document.getElementById('loading-indicator');
+            const errorBox = document.getElementById('error-box-chat');
+
+            const userQuery = chatInput.value.trim();
+            if (!userQuery) return;
+
+            renderMessage(userQuery, 'user');
+            chatHistory.push({ role: 'user', parts: [{ text: userQuery }] });
+
+            chatInput.value = '';
+            sendBtn.disabled = true;
+            loadingIndicator.classList.remove('hidden');
+            errorBox.classList.add('hidden');
+            
+            const dynamicSystemInstruction = systemInstructionTemplate(equipmentData);
+
+            try {
+                const payload = {
+                    contents: chatHistory,
+                    systemInstruction: {
+                        parts: [{ text: dynamicSystemInstruction }]
+                    }
+                };
+
+                const response = await fetchWithRetry(CHAT_API_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const result = await response.json();
+                
+                let botResponse = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                
+                if (!botResponse) {
+                    botResponse = "I'm sorry, I received an invalid response. Please try rephrasing your question.";
+                }
+
+                renderMessage(botResponse, 'bot');
+                chatHistory.push({ role: 'model', parts: [{ text: botResponse }] });
+
+            } catch (error) {
+                console.error("Gemini API Error:", error);
+                errorBox.textContent = "Error: Could not connect to the Lab Assistant Bot. Please check network and API settings.";
+                errorBox.classList.remove('hidden');
+                renderMessage("I'm sorry, I'm having trouble connecting right now. Please check the error log in the console.", 'bot');
+            } finally {
+                sendBtn.disabled = false;
+                loadingIndicator.classList.add('hidden');
+            }
+        };
+
+        /**
+         * Renders a message to the chat interface. 
+         */
+        function renderMessage(text, sender) {
+            const chatMessages = document.getElementById('chat-messages');
+            if (!chatMessages) return; 
+
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `flex ${sender === 'user' ? 'justify-end' : 'justify-start'}`;
+
+            const messageBubble = document.createElement('div');
+            messageBubble.textContent = text;
+            messageBubble.className = `max-w-xs p-3 rounded-xl shadow-md ${
+                sender === 'user'
+                    ? 'user-message rounded-br-none text-white' 
+                    : 'bot-message rounded-tl-none'
+            }`;
+
+            messageDiv.appendChild(messageBubble);
+            chatMessages.appendChild(messageDiv);
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+        }
+
+        /**
+         * Generic fetch function with exponential backoff.
+         */
+        async function fetchWithRetry(url, options, maxRetries = 5, delay = 1000) {
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(`${url}?key=${apiKey}`, options);
+                    if (response.ok) {
+                        return response;
+                    }
+                    if (response.status === 429 && i < maxRetries - 1) { 
+                        await new Promise(resolve => setTimeout(resolve, delay * (2 ** i)));
+                        continue;
+                    }
+                    throw new Error(`API call failed with status: ${response.status}`);
+                } catch (error) {
+                    if (i < maxRetries - 1) {
+                        await new Promise(resolve => setTimeout(resolve, delay * (2 ** i)));
+                        continue;
+                    }
+                    throw error;
+                }
+            }
+        }
+
+        // --- 7. INITIALIZATION ---
+        // Start the Firebase setup process only after the document and modules are fully loaded.
+        window.onload = initializeFirebase;
+        
+    </script>
+</body>
+</html>
